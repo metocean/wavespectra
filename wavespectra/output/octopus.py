@@ -67,7 +67,7 @@ def to_octopus(self, filename, site_id="spec", fcut=0.125, missing_val=-99999):
                         dsite.spec.momf(mom=2).sum(dim="dir").rename("momf2"),
                         dsite.spec.momd(mom=0)[0].rename("momd"),
                         dsite.spec.to_energy(),
-                        (dsite.efth.spec.dfarr * dsite.spec.momd(mom=0)[0]).rename(
+                        dsite.spec.to_energy().sum(dim="dir", skipna=False).rename(
                             "fSpec"
                         ),
                     ]
