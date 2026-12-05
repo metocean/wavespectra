@@ -1043,29 +1043,22 @@ class SpecArray(object):
         )
         return BFI.rename("BFI")
 
-    def directionality_index(self):
-        R = 1/2 * ((D2R*self.dspr())**2)/((self.sw())**2)
+    def directionality_index(self, dspr_fmax=None):
+        """R = sigma_theta**2 / (2 nu**2) (Mori et al. 2011); sigma_theta = dspr (rad), nu = sw.
+        dspr_fmax: if set, dspr uses only frequencies <= dspr_fmax."""
+        spec = self._obj if dspr_fmax is None else self._obj.sel(freq=slice(None, dspr_fmax))
+        R = 0.5 * (D2R * spec.spec.dspr()) ** 2 / self.sw() ** 2
         return R.rename("directionality_index")
 
-    def BFI2D(self):
+    def BFI2D(self, dspr_fmax=None):
         a2 = 7.1
-        # convert dspr to radians
-        R = self.directionality_index()
-        return (self.BFI()/np.sqrt(1 + a2 * R)).rename("BFI2D")
+        R = self.directionality_index(dspr_fmax=dspr_fmax)
+        return (self.BFI() / np.sqrt(1 + a2 * R)).rename("BFI2D")
 
-    def kurtosis(self):
-        """Compute kurtosis according to Mori and Janssen JPO 2011
-        The value provided here is the fourth-order cumulant of the surface
-        elevation probability distribution k40, which is equal to
-        kurtosis-3 (k40 = u4 - 3)
-
-        Some discussion: The kurtosis enters in the maximum wave height
-        distribution function as a nonlinear correction to the Rayleigh distribution:
-        when the kurtosis tends to 3, the expected Gaussian value, then the dis-
-        tribution function tends to the Rayleigh distribution.
-        That's why it is used the cumulant k40, which represents deviation from 3 (Gaussian).
-        """
-        return (np.pi/np.sqrt(3) * (self.BFI2D()**2)).rename("kurtosis")
+    def kurtosis(self, dspr_fmax=None):
+        """Excess kurtosis k40 = pi/(3*sqrt(3)) * BFI2D**2 (Janssen 2003; Mori & Janssen 2006;
+        Mori et al. 2011). Previously pi/sqrt(3), i.e. 3x too large."""
+        return (np.pi / (3 * np.sqrt(3)) * self.BFI2D(dspr_fmax=dspr_fmax) ** 2).rename("kurtosis")
 
     def stats(self, stats, fmin=None, fmax=None, dmin=None, dmax=None, names=None):
         """Calculate multiple spectral stats into a Dataset.
