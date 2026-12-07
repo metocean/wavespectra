@@ -4,7 +4,7 @@ import numpy as np
 import xarray as xr
 
 from wavespectra.core.attributes import attrs, set_spec_attributes
-from wavespectra.core.misc import uv_to_spddir
+from wavespectra.core.misc import trapezoidal_widths, uv_to_spddir
 from wavespectra.specdataset import SpecDataset
 
 R2D = 180 / np.pi
@@ -88,7 +88,9 @@ def read_ncswan(
     # Ensure site is a coordinate
     if attrs.SITENAME in dset.dims and attrs.SITENAME not in dset.coords:
         dset[attrs.SITENAME] = np.arange(1, len(dset[attrs.SITENAME]) + 1)
-    return dset.drop_vars(to_drop)
+    return dset.drop_vars(to_drop).assign_coords(
+        dfarr=("freq", trapezoidal_widths(dset.freq.values))
+    )
 
 
 if __name__ == "__main__":

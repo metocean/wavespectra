@@ -82,6 +82,16 @@ a hypothetical SpecArray object `efth` as:
 
 which returns a `DataArray`_ object `hs`.
 
+``split()`` returns whole frequency bins, with the cutoff bin in the upper
+band, and retains their original widths. WW3 and SWAN readers store
+trapezoidal widths in the ``dfarr`` coordinate; other sources keep the
+previous wavespectra widths. Drop ``dfarr`` with ``dset.drop_vars("dfarr")``
+to use the previous widths for WW3 or SWAN. After frequency interpolation with
+xarray, recompute or drop ``dfarr``, since xarray also interpolates it.
+``hs(tail=None)`` adds a tail only above 0.333 Hz, ``tail=True`` always adds
+one, and ``tail=False`` never does. SWAN uses a different integration formula
+for Tm01 and Tm02.
+
 The following attributes are required when defining SpecArray object:
 
 - Wave frequency coordinate named as ``freq``, defined in :math:`Hz`.

@@ -49,5 +49,7 @@ class TestSpecArray:
 
         """
         ctrl = self.control[stat_name].values
-        calc = getattr(self.swanspec.spec, stat_name)().values.ravel()
+        # The control file uses the original wavespectra integration.
+        legacy = self.swanspec.drop_vars("dfarr")
+        calc = getattr(legacy.spec, stat_name)().values.ravel()
         assert calc == pytest.approx(ctrl, rel=rel)

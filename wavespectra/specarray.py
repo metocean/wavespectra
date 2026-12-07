@@ -73,15 +73,17 @@ class SpecArray:
         )
 
         # df darray with freq dimension - may replace above one in the future
-        if len(self.freq) > 1:
-            df = np.diff(self.freq)
-            dfarr_data = 0.5 * (np.hstack((df[0], df)) + np.hstack((df, df[-1])))
+        if "dfarr" in xarray_obj.coords:
+            self.dfarr = xarray_obj.coords["dfarr"]
         else:
-            dfarr_data = np.array((1.0,))
-
-        self.dfarr = xr.DataArray(
-            data=dfarr_data, coords={attrs.FREQNAME: self.freq}, dims=(attrs.FREQNAME)
-        )
+            if len(self.freq) > 1:
+                df = np.diff(self.freq)
+                dfarr_data = 0.5 * (np.hstack((df[0], df)) + np.hstack((df, df[-1])))
+            else:
+                dfarr_data = np.array((1.0,))
+            self.dfarr = xr.DataArray(
+                data=dfarr_data, coords={attrs.FREQNAME: self.freq}, dims=(attrs.FREQNAME)
+            )
 
     def __repr__(self):
         return re.sub(r"<([^\s]+)", "<%s" % (self.__class__.__name__), str(self._obj))
@@ -111,34 +113,6 @@ class SpecArray:
             )
         else:
             return darray
-
-    def _interp_freq(self, fint):
-        """Linearly interpolate spectra at frequency fint.
-
-        Assumes self.freq.min() < fint < self.freq.max()
-
-        Returns:
-            DataArray with one value in frequency dimension (relative to fint)
-            otherwise same dimensions as self._obj
-
-        """
-        assert (
-            self.freq.min() < fint < self.freq.max()
-        ), "Spectra must have frequencies smaller and greater than fint"
-        ifreq = self.freq.searchsorted(fint)
-        df = np.diff(self.freq.isel(freq=[ifreq - 1, ifreq]))[0]
-        Sint = self._obj.isel(freq=[ifreq]) * (
-            fint - self.freq.isel(freq=[ifreq - 1]).values
-        ) + self._obj.isel(freq=[ifreq - 1]).values * (
-            self.freq.isel(freq=[ifreq]).values - fint
-        )
-        freq_var = Sint.freq
-        Sint = Sint.assign_coords(freq=xr.DataArray(data=[fint],
-                                                    coords=freq_var.coords,
-                                                    dims=freq_var.dims,
-                                                    name=freq_var.name,
-                                                    attrs=freq_var.attrs))
-        return Sint / df
 
     def _peak(self, arr):
         """Returns indices of largest peaks along freq dim in a ND-array.
@@ -273,17 +247,20 @@ class SpecArray:
             - dmax (float): highest direction to split spectra over, by default max(dir).
 
         Note:
-            - spectra are interpolated at `fmin` / `fmax` if they are not present in self.freq
+            - The upper frequency bound is excluded; original bin widths are retained.
 
         """
         assert fmax > fmin if fmax and fmin else True, "fmax needs to be greater than fmin"
+        keep = np.ones(len(self.freq), dtype=bool)
+        if fmin is not None:
+            keep &= self.freq.values >= fmin
+        if fmax is not None:
+            keep &= self.freq.values < fmax
+        # Attach full-grid widths so each band keeps its original bin widths
+        other = self._obj.assign_coords(dfarr=self.dfarr).isel(freq=keep)
 
-        # Slice frequencies
-        other = self._obj.sel(freq=slice(fmin, fmax))
-
-        # Slice directions
         if attrs.DIRNAME in other.dims and (dmin or dmax):
-            tmp = self._obj.sortby([attrs.DIRNAME])
+            tmp = other.sortby([attrs.DIRNAME])
             if dmin and dmax and dmin > dmax:
                 other = xr.concat(
                     [tmp.sel(dir=slice(dmin, None)), tmp.sel(dir=slice(None, dmax))],
@@ -291,15 +268,6 @@ class SpecArray:
                 )
             else:
                 other = tmp.sel(dir=slice(dmin, dmax))
-
-        # Interpolate at fmin
-        if (fmin is not None) and (other.freq.min() > fmin) and (self.freq.min() <= fmin):
-            other = xr.concat([self._interp_freq(fmin), other], dim=attrs.FREQNAME)
-
-        # Interpolate at fmax
-        if (fmax is not None) and (other.freq.max() < fmax) and (self.freq.max() >= fmax):
-            other = xr.concat([other, self._interp_freq(fmax)], dim=attrs.FREQNAME)
-
         return other
 
     def to_energy(self, standard_name="sea_surface_wave_directional_energy_spectra"):
@@ -310,19 +278,25 @@ class SpecArray:
         )
         return E.rename("energy")
 
-    def hs(self, tail=True):
+    def hs(self, tail=None):
         """Spectral significant wave height Hm0.
 
         Args:
-            - tail (bool): if True fit high-frequency tail before integrating spectra.
+            - tail (bool or None): if True add the high-frequency tail; if
+              False omit it. None adds it when the highest frequency exceeds
+              0.333 Hz, matching the original automatic behavior.
 
         """
         Sf = self.oned(skipna=False)
         E = (Sf * self.dfarr).sum(dim=attrs.FREQNAME)
-        if tail and Sf.freq[-1] > 0.333:
+        if tail is None:
+            tail = bool(Sf.freq[-1] > 0.333)
+        if tail:
             E += (
                 0.25
-                * Sf[{attrs.FREQNAME: -1}].drop_vars(attrs.FREQNAME)
+                * Sf[{attrs.FREQNAME: -1}].drop_vars(
+                    [attrs.FREQNAME, "dfarr"], errors="ignore"
+                )
                 * Sf.freq[-1].values
             )
         hs = 4 * np.sqrt(E)
@@ -428,7 +402,9 @@ class SpecArray:
             return None
         Sf = self.oned()
         ipeak = self._peak(Sf).load()
-        fp = self.freq.astype("float64")[ipeak].drop_vars("freq")
+        fp = self.freq.astype("float64")[ipeak].drop_vars(
+            [attrs.FREQNAME, "dfarr"], errors="ignore"
+        )
         if smooth:
             f1, f2, f3 = (self.freq[ipeak + i].values for i in [-1, 0, 1])
             e1, e2, e3 = (Sf.isel(freq=ipeak + i).values for i in [-1, 0, 1])
@@ -584,8 +560,8 @@ class SpecArray:
         """
         moms, momc = self.momd(1)
         # Manipulate dimensions so calculations work
-        moms = self._twod(moms, dim=attrs.DIRNAME)
-        momc = self._twod(momc, dim=attrs.DIRNAME)
+        moms = self._twod(moms, dim=attrs.DIRNAME).assign_coords(dfarr=self.dfarr)
+        momc = self._twod(momc, dim=attrs.DIRNAME).assign_coords(dfarr=self.dfarr)
         mom0 = self._twod(self.momf(0), dim=attrs.FREQNAME).spec.oned(skipna=False)
 
         dspr = (
