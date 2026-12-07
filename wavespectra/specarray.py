@@ -73,15 +73,17 @@ class SpecArray:
         )
 
         # df darray with freq dimension - may replace above one in the future
-        if len(self.freq) > 1:
-            df = np.diff(self.freq)
-            dfarr_data = 0.5 * (np.hstack((df[0], df)) + np.hstack((df, df[-1])))
+        if "dfarr" in xarray_obj.coords:
+            self.dfarr = xarray_obj.coords["dfarr"]
         else:
-            dfarr_data = np.array((1.0,))
-
-        self.dfarr = xr.DataArray(
-            data=dfarr_data, coords={attrs.FREQNAME: self.freq}, dims=(attrs.FREQNAME)
-        )
+            if len(self.freq) > 1:
+                df = np.diff(self.freq)
+                dfarr_data = 0.5 * (np.hstack((df[0], df)) + np.hstack((df, df[-1])))
+            else:
+                dfarr_data = np.array((1.0,))
+            self.dfarr = xr.DataArray(
+                data=dfarr_data, coords={attrs.FREQNAME: self.freq}, dims=(attrs.FREQNAME)
+            )
 
     def __repr__(self):
         return re.sub(r"<([^\s]+)", "<%s" % (self.__class__.__name__), str(self._obj))
@@ -111,34 +113,6 @@ class SpecArray:
             )
         else:
             return darray
-
-    def _interp_freq(self, fint):
-        """Linearly interpolate spectra at frequency fint.
-
-        Assumes self.freq.min() < fint < self.freq.max()
-
-        Returns:
-            DataArray with one value in frequency dimension (relative to fint)
-            otherwise same dimensions as self._obj
-
-        """
-        assert (
-            self.freq.min() < fint < self.freq.max()
-        ), "Spectra must have frequencies smaller and greater than fint"
-        ifreq = self.freq.searchsorted(fint)
-        df = np.diff(self.freq.isel(freq=[ifreq - 1, ifreq]))[0]
-        Sint = self._obj.isel(freq=[ifreq]) * (
-            fint - self.freq.isel(freq=[ifreq - 1]).values
-        ) + self._obj.isel(freq=[ifreq - 1]).values * (
-            self.freq.isel(freq=[ifreq]).values - fint
-        )
-        freq_var = Sint.freq
-        Sint = Sint.assign_coords(freq=xr.DataArray(data=[fint],
-                                                    coords=freq_var.coords,
-                                                    dims=freq_var.dims,
-                                                    name=freq_var.name,
-                                                    attrs=freq_var.attrs))
-        return Sint / df
 
     def _peak(self, arr):
         """Returns indices of largest peaks along freq dim in a ND-array.
@@ -263,10 +237,7 @@ class SpecArray:
         else:
             return self._obj.copy(deep=True)
 
-    def split(
-        self, fmin=None, fmax=None, dmin=None, dmax=None,
-        preserve_freq=True, boundary="upper",
-    ):
+    def split(self, fmin=None, fmax=None, dmin=None, dmax=None):
         """Split spectra over freq and/or dir dims.
 
         Args:
@@ -274,29 +245,22 @@ class SpecArray:
             - fmax (float): highest frequency to split spectra, by default the highest.
             - dmin (float): lowest direction to split spectra over, by default min(dir).
             - dmax (float): highest direction to split spectra over, by default max(dir).
-            - preserve_freq (bool): keep the original frequency grid and set bins
-              outside the selected band to zero, preserving original bin widths
-              (default True). False selects and interpolates frequency bounds.
-            - boundary (str): for `preserve_freq=True`, assign a bin exactly at
-              the boundary to the "upper" (default) or "lower" frequency band.
 
         Note:
-            - With `preserve_freq=True`, adjacent frequency bands are disjoint;
-              the cut is made between bins rather than interpolated.
-            - With `preserve_freq=False`, spectra are interpolated at `fmin` /
-              `fmax` if needed and `boundary` does not apply.
+            - The upper frequency bound is excluded; original bin widths are retained.
 
         """
         assert fmax > fmin if fmax and fmin else True, "fmax needs to be greater than fmin"
-        if boundary not in ("lower", "upper"):
-            raise ValueError("boundary must be 'lower' or 'upper'")
+        keep = np.ones(len(self.freq), dtype=bool)
+        if fmin is not None:
+            keep &= self.freq.values >= fmin
+        if fmax is not None:
+            keep &= self.freq.values < fmax
+        # Attach full-grid widths so each band keeps its original bin widths
+        other = self._obj.assign_coords(dfarr=self.dfarr).isel(freq=keep)
 
-        # Slice frequencies
-        other = self._obj if preserve_freq else self._obj.sel(freq=slice(fmin, fmax))
-
-        # Slice directions
         if attrs.DIRNAME in other.dims and (dmin or dmax):
-            tmp = self._obj.sortby([attrs.DIRNAME])
+            tmp = other.sortby([attrs.DIRNAME])
             if dmin and dmax and dmin > dmax:
                 other = xr.concat(
                     [tmp.sel(dir=slice(dmin, None)), tmp.sel(dir=slice(None, dmax))],
@@ -304,80 +268,35 @@ class SpecArray:
                 )
             else:
                 other = tmp.sel(dir=slice(dmin, dmax))
-
-        if preserve_freq:
-            if fmin is not None:
-                keep = other.freq >= fmin if boundary == "upper" else other.freq > fmin
-                other = other.where(keep, 0)
-            if fmax is not None:
-                keep = other.freq < fmax if boundary == "upper" else other.freq <= fmax
-                other = other.where(keep, 0)
-            return other
-
-        # Interpolate at fmin
-        if (fmin is not None) and (other.freq.min() > fmin) and (self.freq.min() <= fmin):
-            other = xr.concat([self._interp_freq(fmin), other], dim=attrs.FREQNAME)
-
-        # Interpolate at fmax
-        if (fmax is not None) and (other.freq.max() < fmax) and (self.freq.max() >= fmax):
-            other = xr.concat([other, self._interp_freq(fmax)], dim=attrs.FREQNAME)
-
         return other
 
-    def to_energy(
-        self, standard_name="sea_surface_wave_directional_energy_spectra",
-        integration="ww3",
-    ):
-        """Convert energy density into wave energy spectra (m2).
-
-        Args:
-            - standard_name (str): standard name for the output.
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
-
-        """
-        E = self._obj * self._get_frequency_weights(integration) * self.dd
+    def to_energy(self, standard_name="sea_surface_wave_directional_energy_spectra"):
+        """Convert from energy density (m2/Hz/degree) into wave energy spectra (m2)."""
+        E = self._obj * self.dfarr * self.dd
         E.attrs.update(
             OrderedDict((("standard_name", standard_name), ("units", "m^{2}")))
         )
         return E.rename("energy")
 
-    def _get_frequency_weights(self, integration):
-        if integration == "wavespectra":
-            return self.dfarr
-        if integration != "ww3":
-            raise ValueError("integration must be 'wavespectra' or 'ww3'")
-        freq = self.freq.values
-        if (
-            len(freq) < 2
-            or not np.isfinite(freq).all()
-            or np.any(freq <= 0)
-            or np.any(np.diff(freq) <= 0)
-        ):
-            raise ValueError(
-                "WW3 integration requires at least two positive, finite, "
-                "increasing frequencies"
-            )
-        weights = self.dfarr.copy(deep=True)
-        weights.values[0] = (freq[1] - freq[0]) / 2
-        weights.values[-1] = (freq[-1] - freq[-2]) / 2
-        return weights
-
-    def hs(self, tail=True, integration="ww3"):
+    def hs(self, tail=None):
         """Spectral significant wave height Hm0.
 
         Args:
-            - tail (bool): if True fit high-frequency tail before integrating spectra.
-            - integration (str): "ww3" (default) or "wavespectra" frequency
-              weights. WW3 uses half-width first and last bins and, when tail
-              is True, adds the tail regardless of the maximum frequency.
+            - tail (bool or None): if True add the high-frequency tail; if
+              False omit it. None adds it when the highest frequency exceeds
+              0.333 Hz, matching the original automatic behavior.
 
         """
         Sf = self.oned(skipna=False)
-        E = (Sf * self._get_frequency_weights(integration)).sum(dim=attrs.FREQNAME)
-        if tail and (integration == "ww3" or Sf.freq[-1] > 0.333):
+        E = (Sf * self.dfarr).sum(dim=attrs.FREQNAME)
+        if tail is None:
+            tail = bool(Sf.freq[-1] > 0.333)
+        if tail:
             E += (
                 0.25
-                * Sf[{attrs.FREQNAME: -1}].drop_vars(attrs.FREQNAME)
+                * Sf[{attrs.FREQNAME: -1}].drop_vars(
+                    [attrs.FREQNAME, "dfarr"], errors="ignore"
+                )
                 * Sf.freq[-1].values
             )
         hs = 4 * np.sqrt(E)
@@ -391,13 +310,12 @@ class SpecArray:
         )
         return hs.rename(self._my_name())
 
-    def hmax(self, k=None, D=3600., integration="ww3"):
+    def hmax(self, k=None, D=3600.):
         """Maximum wave height Hmax.
 
         Args:
             - k (float): factor to multiply hs by
             - D (float): time duration considered in the estimation (assumed stationary conditions)
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
 
         hmax is the most probable value of the maximum individual wave height
         for each sea state. Note that maximum wave height can be higher (but
@@ -411,10 +329,10 @@ class SpecArray:
         """
         if not k:
             N = (
-                D / self.tm02(integration=integration)
+                D / self.tm02()
             ).round()  # N is the number of waves in a sea state
             k = np.sqrt(0.5 * np.log(N))
-        hmax = k * self.hs(integration=integration)
+        hmax = k * self.hs()
         hmax.attrs.update(
             OrderedDict(
                 (
@@ -484,7 +402,9 @@ class SpecArray:
             return None
         Sf = self.oned()
         ipeak = self._peak(Sf).load()
-        fp = self.freq.astype("float64")[ipeak].drop_vars("freq")
+        fp = self.freq.astype("float64")[ipeak].drop_vars(
+            [attrs.FREQNAME, "dfarr"], errors="ignore"
+        )
         if smooth:
             f1, f2, f3 = (self.freq[ipeak + i].values for i in [-1, 0, 1])
             e1, e2, e3 = (Sf.isel(freq=ipeak + i).values for i in [-1, 0, 1])
@@ -507,16 +427,10 @@ class SpecArray:
         )
         return tp
 
-    def momf(self, mom=0, integration="ww3"):
-        """Calculate a frequency moment without a high-frequency tail.
-
-        Args:
-            - mom (int): order of the moment.
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
-
-        """
+    def momf(self, mom=0):
+        """Calculate given frequency moment."""
         fp = self.freq ** mom
-        mf = self._get_frequency_weights(integration) * fp * self._obj
+        mf = self.dfarr * fp * self._obj
         return self._twod(mf.sum(dim=attrs.FREQNAME, skipna=False)).rename(
             f"mom{mom:d}"
         )
@@ -529,18 +443,13 @@ class SpecArray:
         mcos = (self.dd * self._obj * cp).sum(dim=attrs.DIRNAME, skipna=False)
         return msin, mcos
 
-    def tm01(self, integration="ww3"):
+    def tm01(self):
         """Mean absolute wave period Tm01.
 
         True average period from the 1st spectral moment.
 
-        Args:
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
-
         """
-        tm01 = self.momf(0, integration).sum(dim=attrs.DIRNAME) / self.momf(
-            1, integration
-        ).sum(dim=attrs.DIRNAME)
+        tm01 = self.momf(0).sum(dim=attrs.DIRNAME) / self.momf(1).sum(dim=attrs.DIRNAME)
         tm01.attrs.update(
             OrderedDict(
                 (
@@ -551,18 +460,14 @@ class SpecArray:
         )
         return tm01.rename(self._my_name())
 
-    def tm02(self, integration="ww3"):
+    def tm02(self):
         """Mean absolute wave period Tm02.
 
         Average period of zero up-crossings (Zhang, 2011).
 
-        Args:
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
-
         """
         tm02 = np.sqrt(
-            self.momf(0, integration).sum(dim=attrs.DIRNAME)
-            / self.momf(2, integration).sum(dim=attrs.DIRNAME)
+            self.momf(0).sum(dim=attrs.DIRNAME) / self.momf(2).sum(dim=attrs.DIRNAME)
         )
         tm02.attrs.update(
             OrderedDict(
@@ -574,18 +479,12 @@ class SpecArray:
         )
         return tm02.rename(self._my_name())
 
-    def dm(self, integration="ww3"):
-        """Mean wave direction from the 1st spectral moment Dm.
-
-        Args:
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
-
-        """
+    def dm(self):
+        """Mean wave direction from the 1st spectral moment Dm."""
         moms, momc = self.momd(1)
-        weights = self._get_frequency_weights(integration)
         dm = np.arctan2(
-            (moms * weights).sum(dim=attrs.FREQNAME, skipna=False),
-            (momc * weights).sum(dim=attrs.FREQNAME, skipna=False),
+            (moms * self.dfarr).sum(dim=attrs.FREQNAME, skipna=False),
+            (momc * self.dfarr).sum(dim=attrs.FREQNAME, skipna=False),
         )
         dm = (270 - R2D * dm) % 360.0
         dm.attrs.update(
@@ -653,33 +552,22 @@ class SpecArray:
         )
         return dpm.where(ipeak > 0).fillna(mask).rename(self._my_name())
 
-    def dspr(self, integration="ww3"):
+    def dspr(self):
         """Directional wave spreading Dspr.
 
         The one-sided directional width of the spectrum.
 
-        Args:
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
-
         """
         moms, momc = self.momd(1)
         # Manipulate dimensions so calculations work
-        moms = self._twod(moms, dim=attrs.DIRNAME)
-        momc = self._twod(momc, dim=attrs.DIRNAME)
-        mom0 = self._twod(
-            self.momf(0, integration=integration), dim=attrs.FREQNAME
-        ).spec.oned(skipna=False)
+        moms = self._twod(moms, dim=attrs.DIRNAME).assign_coords(dfarr=self.dfarr)
+        momc = self._twod(momc, dim=attrs.DIRNAME).assign_coords(dfarr=self.dfarr)
+        mom0 = self._twod(self.momf(0), dim=attrs.FREQNAME).spec.oned(skipna=False)
 
         dspr = (
             2
             * R2D ** 2
-            * (
-                1
-                - (
-                    moms.spec.momf(integration=integration) ** 2
-                    + momc.spec.momf(integration=integration) ** 2
-                ) ** 0.5 / mom0
-            )
+            * (1 - ((moms.spec.momf() ** 2 + momc.spec.momf() ** 2) ** 0.5 / mom0))
         ) ** 0.5
         dspr = dspr.sum(dim=attrs.FREQNAME, skipna=False).sum(
             dim=attrs.DIRNAME, skipna=False
@@ -709,13 +597,10 @@ class SpecArray:
         )
         return crsd.rename(self._my_name())
 
-    def swe(self, integration="ww3"):
+    def swe(self):
         """Spectral width parameter by Cartwright and Longuet-Higgins (1956).
 
         Represents the range of frequencies where the dominant energy exists.
-
-        Args:
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
 
         Reference:
             - Cartwright and Longuet-Higgins (1956). The statistical distribution
@@ -724,10 +609,10 @@ class SpecArray:
         """
         swe = (
             1.0
-            - self.momf(2, integration=integration).sum(dim=attrs.DIRNAME) ** 2
+            - self.momf(2).sum(dim=attrs.DIRNAME) ** 2
             / (
-                self.momf(0, integration=integration).sum(dim=attrs.DIRNAME)
-                * self.momf(4, integration=integration).sum(dim=attrs.DIRNAME)
+                self.momf(0).sum(dim=attrs.DIRNAME)
+                * self.momf(4).sum(dim=attrs.DIRNAME)
             )
         ) ** 0.5
         swe = swe.where(swe >= 0.001, 1.0)
@@ -741,14 +626,13 @@ class SpecArray:
         )
         return swe.rename(self._my_name())
 
-    def sw(self, mask=np.nan, integration="ww3"):
+    def sw(self, mask=np.nan):
         """Spectral width parameter by Longuet-Higgins (1975).
 
         Represents energy distribution over entire frequency range.
 
         Args:
             - mask (float): value for missing data in output
-            - integration (str): "ww3" (default) or "wavespectra" frequency weights.
 
         Reference:
             - Longuet-Higgins (1975). On the joint distribution of the periods and
@@ -756,9 +640,9 @@ class SpecArray:
 
         """
         sw = (
-            self.momf(0, integration=integration).sum(dim=attrs.DIRNAME)
-            * self.momf(2, integration=integration).sum(dim=attrs.DIRNAME)
-            / self.momf(1, integration=integration).sum(dim=attrs.DIRNAME) ** 2
+            self.momf(0).sum(dim=attrs.DIRNAME)
+            * self.momf(2).sum(dim=attrs.DIRNAME)
+            / self.momf(1).sum(dim=attrs.DIRNAME) ** 2
             - 1.0
         ) ** 0.5
         sw.attrs.update(
@@ -769,11 +653,7 @@ class SpecArray:
                 )
             )
         )
-        return (
-            sw.where(self.hs(integration=integration) >= 0.001)
-            .fillna(mask)
-            .rename(self._my_name())
-        )
+        return sw.where(self.hs() >= 0.001).fillna(mask).rename(self._my_name())
 
     def celerity(self, depth=False, freq=None):
         """Wave celerity C.

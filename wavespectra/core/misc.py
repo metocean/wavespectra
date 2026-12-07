@@ -21,6 +21,14 @@ dnum_to_datetime = lambda d: datetime.datetime.fromordinal(
 to_nautical = lambda a: np.mod(270 - a, 360)
 
 
+def trapezoidal_widths(freq):
+    """Trapezoidal frequency-bin widths: half bins at both ends."""
+    if len(freq) < 2:
+        return np.ones_like(freq, dtype=float)
+    df = np.diff(freq)
+    return np.concatenate(([df[0]], df[:-1] + df[1:], [df[-1]])) / 2
+
+
 def unique_times(ds):
     """Remove duplicate times from dataset."""
     _, index = np.unique(ds["time"], return_index=True)

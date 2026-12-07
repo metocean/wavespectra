@@ -5,6 +5,7 @@ import numpy as np
 import xarray as xr
 
 from wavespectra.core.attributes import attrs, set_spec_attributes
+from wavespectra.core.misc import trapezoidal_widths
 from wavespectra.specdataset import SpecDataset
 
 D2R = np.pi / 180
@@ -62,4 +63,4 @@ def read_ww3(filename_or_fileglob, chunks={}):
     if attrs.DIRNAME not in dset or len(dset.dir) == 1:
         dset[attrs.SPECNAME].attrs.update({"units": "m^{2}.s"})
     dset[attrs.DIRNAME] = (dset[attrs.DIRNAME] + 180) % 360
-    return dset
+    return dset.assign_coords(dfarr=("freq", trapezoidal_widths(dset.freq.values)))

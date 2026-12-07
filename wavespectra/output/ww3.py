@@ -39,7 +39,7 @@ def to_ww3(self, filename, ncformat="NETCDF4", compress=None):
           compressed and chunked, has no effect for NETCDF3.
     """
 
-    other = self.copy(deep=True)
+    other = self.drop_vars("dfarr", errors="ignore").copy(deep=True)
 
     # Converting to degree
     other[attrs.SPECNAME] *= R2D

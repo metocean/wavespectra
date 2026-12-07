@@ -3,7 +3,6 @@ import os
 
 import pandas as pd
 import pytest
-import xarray as xr
 
 from wavespectra import read_swan
 
@@ -51,41 +50,6 @@ class TestSpecArray:
         """
         ctrl = self.control[stat_name].values
         # The control file uses the original wavespectra integration.
-        kwargs = {}
-        if stat_name in ("hs", "hmax", "tm01", "tm02", "swe", "sw"):
-            kwargs["integration"] = "wavespectra"
-        calc = getattr(self.swanspec.spec, stat_name)(**kwargs).values.ravel()
+        legacy = self.swanspec.drop_vars("dfarr")
+        calc = getattr(legacy.spec, stat_name)().values.ravel()
         assert calc == pytest.approx(ctrl, rel=rel)
-
-    def test_ww3_weighted_moments(self):
-        spectrum = self.swanspec.efth.spec.oned()
-        m0, m1, m2, m4 = (
-            (spectrum * spectrum.freq ** order).integrate("freq")
-            for order in (0, 1, 2, 4)
-        )
-        expected = {
-            "tm01": m0 / m1,
-            "tm02": (m0 / m2) ** 0.5,
-            "swe": (1 - m2 ** 2 / (m0 * m4)) ** 0.5,
-            "sw": (m0 * m2 / m1 ** 2 - 1) ** 0.5,
-        }
-        for stat_name, reference in expected.items():
-            calc = getattr(self.swanspec.spec, stat_name)()
-            assert calc.values.ravel() == pytest.approx(reference.values.ravel())
-
-    @pytest.mark.parametrize(
-        "kwargs, direction, spreading, energy",
-        [
-            ({}, 45.0, 43.85229, 13.5),
-            ({"integration": "wavespectra"}, 26.56505, 40.88880, 20.25),
-        ],
-    )
-    def test_directional_weights(self, kwargs, direction, spreading, energy):
-        # Two directions make the expected weighted values easy to calculate.
-        spec = xr.DataArray(
-            [[3, 0], [0, 1], [0, 0]], dims=("freq", "dir"),
-            coords={"freq": [0.05, 0.1, 0.2], "dir": [0, 90]},
-        )
-        assert float(spec.spec.dm(**kwargs)) == pytest.approx(direction)
-        assert float(spec.spec.dspr(**kwargs)) == pytest.approx(spreading)
-        assert float(spec.spec.to_energy(**kwargs).sum()) == pytest.approx(energy)

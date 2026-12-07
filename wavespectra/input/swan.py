@@ -19,7 +19,7 @@ import xarray as xr
 from sortedcontainers import SortedDict
 
 from wavespectra.core.attributes import attrs, set_spec_attributes
-from wavespectra.core.misc import flatten_list, interp_spec, uv_to_spddir
+from wavespectra.core.misc import flatten_list, interp_spec, trapezoidal_widths, uv_to_spddir
 from wavespectra.core.swan import SwanSpecFile, read_tab
 from wavespectra.specdataset import SpecDataset
 
@@ -164,7 +164,7 @@ def read_swan(filename, dirorder=True, as_site=None):
             {"units": "m^{2}.s", "_units": "m^{2}.s", "_variable_name": "VaDens"}
         )
 
-    return dset
+    return dset.assign_coords(dfarr=("freq", trapezoidal_widths(dset.freq.values)))
 
 
 def read_swans(
@@ -468,7 +468,7 @@ def read_swans(
             {"units": "m^{2}.s", "_units": "m^{2}.s", "_variable_name": "VaDens"}
         )
 
-    return dsets
+    return dsets.assign_coords(dfarr=("freq", trapezoidal_widths(dsets.freq.values)))
 
 
 def read_hotswan(fileglob, dirorder=True):

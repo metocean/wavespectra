@@ -3,6 +3,7 @@ import shutil
 from tempfile import mkdtemp
 
 import pytest
+import xarray as xr
 
 from wavespectra import (read_cf_json, read_ncswan, read_netcdf, read_octopus,
                          read_swan, read_triaxys, read_ww3, read_ww3_msl)
@@ -67,3 +68,12 @@ class TestIO:
     def _check(self):
         self.ds2 = self.read_func(self.outfile)
         assert self.ds2.equals(self.ds[attrs.SPECNAME].to_dataset())
+
+
+def test_ww3_writer_drops_dfarr(tmp_path):
+    source = os.path.join(FILES_DIR, "ww3file.nc")
+    dset = read_ww3(source).isel(time=slice(0, 1), site=slice(0, 1))
+    outfile = tmp_path / "output.nc"
+    dset.spec.to_ww3(str(outfile))
+    with xr.open_dataset(outfile) as written:
+        assert "dfarr" not in written.variables
